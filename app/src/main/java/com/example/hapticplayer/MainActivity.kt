@@ -14,12 +14,15 @@ import android.os.VibratorManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.sqrt
 
 class MainActivity : Activity() {
     private var mediaPlayer: MediaPlayer? = null
     private var visualizer: Visualizer? = null
-    private var lastBuzzTime = 0L
+    private var prevEnergy = 0.0
+    private var lastHitTime = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -36,43 +39,52 @@ class MainActivity : Activity() {
         }
 
         val statusText = TextView(this).apply {
-            text = "Ready! Tap Allow if asked for audio permission."
+            text = "Full-Spectrum LRA Haptics Ready"
             textSize = 18f
         }
 
         val playButton = Button(this).apply {
-            text = "Play Song with Bass Haptics"
+            text = "Play Song (Crisp Full-Spectrum)"
             setOnClickListener {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
-                    statusText.text = "Please allow permission first, then tap Play again."
                     return@setOnClickListener
                 }
                 releaseAll()
                 mediaPlayer = MediaPlayer.create(this@MainActivity, R.raw.test).apply {
                     visualizer = Visualizer(audioSessionId).apply {
-                        captureSize = Visualizer.getCaptureSizeRange()[0]
+                        captureSize = Visualizer.getCaptureSizeRange()[1]
                         setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
-                            override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, rate: Int) {}
-                            override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, rate: Int) {
-                                if (fft == null || fft.size < 10) return
-                                // Measure low-frequency bass energy
-                                var bassEnergy = 0.0
-                                for (i in 2..8 step 2) {
-                                    bassEnergy += hypot(fft[i].toDouble(), fft[i + 1].toDouble())
+                            override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, rate: Int) {
+                                if (waveform == null) return
+                                // Calculate RMS loudness across ALL instruments
+                                var sum = 0.0
+                                for (b in waveform) {
+                                    val sample = (b.toInt() and 0xFF) - 128
+                                    sum += sample * sample
                                 }
+                                val rms = sqrt(sum / waveform.size)
+                                val delta = rms - prevEnergy
+                                prevEnergy = rms
+
                                 val now = System.currentTimeMillis()
-                                if (bassEnergy > 90 && now - lastBuzzTime > 85) {
-                                    lastBuzzTime = now
-                                    val strength = (bassEnergy * 1.4).toInt().coerceIn(40, 255)
-                                    vibrator.vibrate(VibrationEffect.createOneShot(45, strength))
+                                // 1. Sharp transient hit (kick, snare, pluck) -> crisp 14ms LRA tap
+                                if (delta > 6.5 && now - lastHitTime > 55) {
+                                    lastHitTime = now
+                                    val hitAmp = (rms * 3.8).toInt().coerceIn(80, 255)
+                                    vibrator.vibrate(VibrationEffect.createOneShot(14, hitAmp))
+                                } else if (rms > 18.0 && now - lastHitTime > 35) {
+                                    // 2. Subtle continuous body texture following melody/vocals
+                                    val bodyAmp = ((rms - 15.0) * 1.6).toInt().coerceIn(15, 95)
+                                    vibrator.vibrate(VibrationEffect.createOneShot(18, bodyAmp))
                                 }
                             }
-                        }, Visualizer.getMaxCaptureRate() / 2, false, true)
+                            override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, rate: Int) {}
+                        }, Visualizer.getMaxCaptureRate(), true, false)
                         enabled = true
                     }
                     start()
-                    statusText.text = "Playing WITH Real-Time Bass Haptics!"
+                    statusText.text = "Playing Full-Spectrum LRA Haptics"
                 }
             }
         }
