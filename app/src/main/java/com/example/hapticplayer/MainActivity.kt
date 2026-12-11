@@ -25,7 +25,7 @@ class MainActivity : Activity() {
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setSampleRate(44100)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO or AudioFormat.CHANNEL_OUT_HAPTIC_A)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO or 0x10000000)
                     .build(),
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -65,7 +65,7 @@ class MainActivity : Activity() {
                 inputStream.read(header)
                 val sampleRate = ByteBuffer.wrap(header, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int
 
-                val channelMask = AudioFormat.CHANNEL_OUT_STEREO or AudioFormat.CHANNEL_OUT_HAPTIC_A
+                val channelMask = AudioFormat.CHANNEL_OUT_STEREO or 0x10000000
                 val minBuf = AudioTrack.getMinBufferSize(
                     sampleRate,
                     channelMask,
