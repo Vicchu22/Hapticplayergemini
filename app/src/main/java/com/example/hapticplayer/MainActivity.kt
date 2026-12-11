@@ -1,91 +1,49 @@
 package com.example.hapticplayer
 
-import android.Manifest
 import android.app.Activity
-import android.content.Context
-import android.content.pm.PackageManager
-import android.media.MediaPlayer
-import android.media.audiofx.Visualizer
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.Build
 import android.os.Bundle
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import kotlin.math.abs
-import kotlin.math.hypot
-import kotlin.math.sqrt
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
-    private var mediaPlayer: MediaPlayer? = null
-    private var visualizer: Visualizer? = null
-    private var prevEnergy = 0.0
-    private var lastHitTime = 0L
+    private var audioTrack: AudioTrack? = null
+    @Volatile private var isPlaying = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
-        }
-
-        val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-        }
+        val hapticChannelsSupported = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            AudioTrack.isDirectPlaybackSupported(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(44100)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO or AudioFormat.CHANNEL_OUT_HAPTIC_A)
+                    .build(),
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+        } else false
 
         val statusText = TextView(this).apply {
-            text = "Full-Spectrum LRA Haptics Ready"
+            text = "Native Haptic Channel Supported: $hapticChannelsSupported"
             textSize = 18f
         }
 
         val playButton = Button(this).apply {
-            text = "Play Song (Crisp Full-Spectrum)"
+            text = "Play Native Audio-Coupled Haptics"
             setOnClickListener {
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
-                    return@setOnClickListener
-                }
-                releaseAll()
-                mediaPlayer = MediaPlayer.create(this@MainActivity, R.raw.test).apply {
-                    visualizer = Visualizer(audioSessionId).apply {
-                        captureSize = Visualizer.getCaptureSizeRange()[1]
-                        setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
-                            override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, rate: Int) {
-                                if (waveform == null) return
-                                // Calculate RMS loudness across ALL instruments
-                                var sum = 0.0
-                                for (b in waveform) {
-                                    val sample = (b.toInt() and 0xFF) - 128
-                                    sum += sample * sample
-                                }
-                                val rms = sqrt(sum / waveform.size)
-                                val delta = rms - prevEnergy
-                                prevEnergy = rms
-
-                                val now = System.currentTimeMillis()
-                                // 1. Sharp transient hit (kick, snare, pluck) -> crisp 14ms LRA tap
-                                if (delta > 6.5 && now - lastHitTime > 55) {
-                                    lastHitTime = now
-                                    val hitAmp = (rms * 3.8).toInt().coerceIn(80, 255)
-                                    vibrator.vibrate(VibrationEffect.createOneShot(14, hitAmp))
-                                } else if (rms > 18.0 && now - lastHitTime > 35) {
-                                    // 2. Subtle continuous body texture following melody/vocals
-                                    val bodyAmp = ((rms - 15.0) * 1.6).toInt().coerceIn(15, 95)
-                                    vibrator.vibrate(VibrationEffect.createOneShot(18, bodyAmp))
-                                }
-                            }
-                            override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, rate: Int) {}
-                        }, Visualizer.getMaxCaptureRate(), true, false)
-                        enabled = true
-                    }
-                    start()
-                    statusText.text = "Playing Full-Spectrum LRA Haptics"
-                }
+                stopPlayback()
+                playHapticWav(statusText)
             }
         }
 
@@ -98,15 +56,66 @@ class MainActivity : Activity() {
         setContentView(layout)
     }
 
-    private fun releaseAll() {
-        visualizer?.release()
-        visualizer = null
-        mediaPlayer?.release()
-        mediaPlayer = null
+    private fun playHapticWav(statusText: TextView) {
+        isPlaying = true
+        thread {
+            try {
+                val inputStream = resources.openRawResource(R.raw.haptic_test)
+                val header = ByteArray(44)
+                inputStream.read(header)
+                val sampleRate = ByteBuffer.wrap(header, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int
+
+                val channelMask = AudioFormat.CHANNEL_OUT_STEREO or AudioFormat.CHANNEL_OUT_HAPTIC_A
+                val minBuf = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    channelMask,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(channelMask)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+
+                audioTrack = track
+                track.play()
+                runOnUiThread { statusText.text = "Streaming 3-Channel Audio + Haptics ($sampleRate Hz)" }
+
+                val buffer = ByteArray(minBuf)
+                while (isPlaying) {
+                    val read = inputStream.read(buffer)
+                    if (read <= 0) break
+                    track.write(buffer, 0, read)
+                }
+                inputStream.close()
+            } catch (e: Exception) {
+                runOnUiThread { statusText.text = "Error: ${e.message}" }
+            }
+        }
+    }
+
+    private fun stopPlayback() {
+        isPlaying = false
+        audioTrack?.stop()
+        audioTrack?.release()
+        audioTrack = null
     }
 
     override fun onDestroy() {
-        releaseAll()
+        stopPlayback()
         super.onDestroy()
     }
 }
